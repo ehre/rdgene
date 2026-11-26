@@ -7,35 +7,30 @@
   <link rel="icon" href="https://ehrencrona.org/favicon.ico">
   <link rel="stylesheet" href="https://ehrencrona.org/shared.css">
   <style>
-    .summary-section { margin-top: 20px; display: none }
-    .summary-section.visible { display: block }
-    .summary-label { font-size: .82rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px }
-    .summary-label .gene-name { text-transform: none }
-    .summary-text { font-size: .95rem; line-height: 1.55; color: var(--text) }
-    .summary-text.loading { color: var(--muted); font-style: italic }
-    .summary-text.error   { color: var(--muted); font-style: italic }
+    .section { margin-top: 20px; display: none }
+    .section.visible { display: block }
+    .section-label { font-size: .82rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 6px }
+    #sources-section .section-label { margin-bottom: 10px }
+    .gene-name { text-transform: none }
 
-    .sources-section { margin-top: 20px; display: none }
-    .sources-section.visible { display: block }
-    .sources-label { font-size: .82rem; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 10px }
+    .summary-text { font-size: .95rem; line-height: 1.55; color: var(--text) }
+    .summary-text.muted { color: var(--muted); font-style: italic }
 
     .source-grid { display: grid; gap: 10px }
-
     .source-btn {
-      text-decoration: none;
       display: flex;
       align-items: baseline;
       justify-content: space-between;
       gap: 12px;
+      padding: 13px 16px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 13px 16px;
       box-shadow: var(--shadow);
-      transition: border-color .15s ease, transform .15s ease;
       color: inherit;
+      text-decoration: none;
+      transition: border-color .15s ease, transform .15s ease;
     }
-    .source-btn:visited { color: inherit }
     .source-btn:hover { border-color: color-mix(in srgb, var(--brand) 60%, var(--border)); transform: translateY(-1px) }
     .source-btn.disabled { opacity: .4; pointer-events: none }
     @media (prefers-reduced-motion: reduce) {
@@ -47,6 +42,7 @@
     .source-arrow { color: var(--brand); font-size: .95rem }
 
     .error-msg {
+      display: none;
       margin-top: 16px;
       padding: 12px 16px;
       border-radius: 8px;
@@ -54,7 +50,6 @@
       border: 1px solid color-mix(in srgb, var(--brand) 30%, var(--border));
       color: var(--brand);
       font-size: .95rem;
-      display: none;
     }
     .error-msg.visible { display: block }
     .error-msg a { color: inherit; font-weight: 650 }
@@ -95,209 +90,194 @@
 
         <div class="error-msg" id="error-msg"></div>
 
-        <div class="summary-section" id="summary-section">
-          <div class="summary-label" id="summary-label">NCBI Gene Summary</div>
+        <section class="section" id="summary-section">
+          <div class="section-label">NCBI Gene Summary – <span class="gene-name" id="summary-gene"></span></div>
           <div class="summary-text" id="summary-text"></div>
-        </div>
+        </section>
 
-        <div class="sources-section" id="sources-section">
-          <div class="sources-label">Resources</div>
+        <section class="section" id="sources-section">
+          <div class="section-label">Resources</div>
           <div class="source-grid" id="source-grid"></div>
-        </div>
+        </section>
       </div>
-
     </div>
   </main>
 </div>
 
 <script>
-  // HGNC search page (not the gene page) – useful for resolving previous symbols and aliases.
-  function hgncSearchUrl(q) {
-    return `https://www.genenames.org/tools/search/#!/?query=${encodeURIComponent(q)}`;
-  }
+  const HGNC_API = 'https://rest.genenames.org';
 
-  // Each source declares which identifier it needs via `type`, and its url()
-  // builder receives that identifier at render time:
-  //   gene    -> the official HGNC symbol (correct casing, e.g. C9orf72)
+  // HGNC search page (not the gene page) – useful for resolving previous symbols and aliases.
+  const hgncSearchUrl = q => `https://www.genenames.org/tools/search/#!/?query=${encodeURIComponent(q)}`;
+
+  // Each source declares which identifier its url() builder needs:
+  //   gene    -> official HGNC symbol (correct casing, e.g. C9orf72)
   //   hgnc    -> numeric HGNC id
   //   omim    -> OMIM id
   //   uniprot -> canonical UniProt accession
   //   ensembl -> Ensembl gene id (ENSG…)
-  //   query   -> the search term exactly as typed by the user
-  // A source is auto-disabled when its identifier is unavailable for a gene.
+  //   query   -> the search term exactly as typed
+  // A source is shown disabled when its identifier is unavailable for a gene.
+  // `pinned` sources are listed first; the rest alphabetically (Swedish collation).
   const SOURCES = [
-    { name: "GenetikLund",        type: "gene",    url: g  => `https://genpaneler.genetiklund.se/search/${g}`, order: 0 },
-    { name: "ClinGen CSpec",      type: "hgnc",    url: id => `https://cspec.genome.network/cspec/ui/svi/?search=HGNC:${id}`, order: 10 },
-    { name: "ClinGen KnowledgeBase",         type: "hgnc",    url: id => `https://search.clinicalgenome.org/kb/genes/HGNC:${id}`, order: 10 },
-    { name: "ClinVar",            type: "gene",    url: g  => `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(g)}[gene]`, order: 10 },
-    { name: "DECIPHER",           type: "gene",    url: g  => `https://www.deciphergenomics.org/gene/${g}`, order: 10 },
-    { name: "Ensembl",            type: "ensembl", url: id => `https://www.ensembl.org/Homo_sapiens/Gene/Summary?g=${id}`, order: 10 },
-    { name: "GenCC",              type: "hgnc",    url: id => `https://thegencc.org/genes/HGNC:${id}`, order: 10 },
-    { name: "GeneCards",          type: "gene",    url: g  => `https://www.genecards.org/cgi-bin/carddisp.pl?gene=${g}`, order: 10 },
-    { name: "Gene2Phenotype",     type: "gene",    url: g  => `https://www.ebi.ac.uk/gene2phenotype/search?query=${g}`, order: 10 },
-    { name: "GeneReviews",        type: "gene",    url: g  => `https://www.ncbi.nlm.nih.gov/books/NBK1116/?term=${encodeURIComponent(g)}`, order: 10 },
-    { name: "GTEx",               type: "ensembl", url: id => `https://www.gtexportal.org/home/gene/${id}`, order: 10 },
-    { name: "gnomAD",             type: "gene",    url: g  => `https://gnomad.broadinstitute.org/gene/${g}`, order: 10 },
-    { name: "HGNC",               type: "query",   url: q  => hgncSearchUrl(q), order: 10 },
-    { name: "MedGen",             type: "gene",    url: g  => `https://www.ncbi.nlm.nih.gov/medgen/?term=${encodeURIComponent(g)}`, order: 10 },
-    { name: "MedlinePlus",        type: "gene",    url: g  => `https://medlineplus.gov/genetics/gene/${g.toLowerCase()}/`, order: 10 },
-    { name: "Monarch Initiative", type: "hgnc",    url: id => `https://monarchinitiative.org/HGNC:${id}`, order: 10 },
-    { name: "OMIM",               type: "omim",    url: id => `https://www.omim.org/entry/${id}`, order: 10 },
-    { name: "Orphanet",           type: "gene",    url: g  => `https://www.orpha.net/en/disease/gene/${g}`, order: 10 },
-    { name: "PanelApp AU",        type: "gene",    url: g  => `https://panelapp-aus.org/panels/entities/${g}`, order: 10 },
-    { name: "PanelApp UK",        type: "gene",    url: g  => `https://panelapp.genomicsengland.co.uk/panels/entities/${g}`, order: 10 },
-    { name: "RareChromo",         type: "gene",    url: g  => `https://rarechromo.org/?s=${encodeURIComponent(g)}`, order: 10 },
-    { name: "Socialstyrelsen",    type: "gene",    url: g  => `https://www.socialstyrelsen.se/sok/?q=${encodeURIComponent(g)}`, order: 10 },
-    { name: "UniProt",            type: "uniprot", url: id => `https://www.uniprot.org/uniprotkb/${id}/entry`, order: 10 },
+    { name: 'GenetikLund',           type: 'gene',    pinned: true, url: g  => `https://genpaneler.genetiklund.se/search/${g}` },
+    { name: 'ClinGen CSpec',         type: 'hgnc',    url: id => `https://cspec.genome.network/cspec/ui/svi/?search=HGNC:${id}` },
+    { name: 'ClinGen KnowledgeBase', type: 'hgnc',    url: id => `https://search.clinicalgenome.org/kb/genes/HGNC:${id}` },
+    { name: 'ClinVar',               type: 'gene',    url: g  => `https://www.ncbi.nlm.nih.gov/clinvar/?term=${encodeURIComponent(g)}[gene]` },
+    { name: 'DECIPHER',              type: 'gene',    url: g  => `https://www.deciphergenomics.org/gene/${g}` },
+    { name: 'Ensembl',               type: 'ensembl', url: id => `https://www.ensembl.org/Homo_sapiens/Gene/Summary?g=${id}` },
+    { name: 'GenCC',                 type: 'hgnc',    url: id => `https://thegencc.org/genes/HGNC:${id}` },
+    { name: 'GeneCards',             type: 'gene',    url: g  => `https://www.genecards.org/cgi-bin/carddisp.pl?gene=${g}` },
+    { name: 'Gene2Phenotype',        type: 'gene',    url: g  => `https://www.ebi.ac.uk/gene2phenotype/search?query=${g}` },
+    { name: 'GeneReviews',           type: 'gene',    url: g  => `https://www.ncbi.nlm.nih.gov/books/NBK1116/?term=${encodeURIComponent(g)}` },
+    { name: 'GTEx',                  type: 'ensembl', url: id => `https://www.gtexportal.org/home/gene/${id}` },
+    { name: 'gnomAD',                type: 'gene',    url: g  => `https://gnomad.broadinstitute.org/gene/${g}` },
+    { name: 'HGNC',                  type: 'query',   url: hgncSearchUrl },
+    { name: 'MedGen',                type: 'gene',    url: g  => `https://www.ncbi.nlm.nih.gov/medgen/?term=${encodeURIComponent(g)}` },
+    { name: 'MedlinePlus',           type: 'gene',    url: g  => `https://medlineplus.gov/genetics/gene/${g.toLowerCase()}/` },
+    { name: 'Monarch Initiative',    type: 'hgnc',    url: id => `https://monarchinitiative.org/HGNC:${id}` },
+    { name: 'OMIM',                  type: 'omim',    url: id => `https://www.omim.org/entry/${id}` },
+    { name: 'Orphanet',              type: 'gene',    url: g  => `https://www.orpha.net/en/disease/gene/${g}` },
+    { name: 'PanelApp AU',           type: 'gene',    url: g  => `https://panelapp-aus.org/panels/entities/${g}` },
+    { name: 'PanelApp UK',           type: 'gene',    url: g  => `https://panelapp.genomicsengland.co.uk/panels/entities/${g}` },
+    { name: 'RareChromo',            type: 'gene',    url: g  => `https://rarechromo.org/?s=${encodeURIComponent(g)}` },
+    { name: 'Socialstyrelsen',       type: 'gene',    url: g  => `https://www.socialstyrelsen.se/sok/?q=${encodeURIComponent(g)}` },
+    { name: 'UniProt',               type: 'uniprot', url: id => `https://www.uniprot.org/uniprotkb/${id}/entry` },
   ];
 
-  const geneInput      = document.getElementById('gene-input');
-  const searchBtn      = document.getElementById('search-btn');
-  const errorMsg       = document.getElementById('error-msg');
-  const summarySection = document.getElementById('summary-section');
-  const summaryLabel   = document.getElementById('summary-label');
-  const summaryText    = document.getElementById('summary-text');
-  const sourcesSection = document.getElementById('sources-section');
-  const sourceGrid     = document.getElementById('source-grid');
+  const ORDERED_SOURCES = [
+    ...SOURCES.filter(s => s.pinned),
+    ...SOURCES.filter(s => !s.pinned).sort((a, b) => a.name.localeCompare(b.name, 'sv')),
+  ];
+
+  const $ = id => document.getElementById(id);
+  const geneInput      = $('gene-input');
+  const errorMsg       = $('error-msg');
+  const summarySection = $('summary-section');
+  const summaryGene    = $('summary-gene');
+  const summaryText    = $('summary-text');
+  const sourcesSection = $('sources-section');
+  const sourceGrid     = $('source-grid');
+
+  // Incremented on every search, so a slow response from an earlier search
+  // can never overwrite the results of a later one.
+  let latestSearch = 0;
 
   async function runSearch() {
-    const gene = geneInput.value.trim();
-    if (!gene) return;
-    errorMsg.classList.remove('visible');
-    summarySection.classList.remove('visible');
-    sourcesSection.classList.remove('visible');
-    setSummaryLabel(gene);
-    summaryText.textContent  = 'Loading…';
-    summaryText.className     = 'summary-text loading';
-    sourceGrid.innerHTML      = '';
+    const query = geneInput.value.trim();
+    if (!query) return;
+    const searchId = ++latestSearch;
+    const isStale  = () => searchId !== latestSearch;
 
-    const hgncData = await fetchHGNC(gene);
-    if (!hgncData) {
-      // Unrecognised symbol: offer the HGNC search page to resolve previous symbols/aliases.
-      errorMsg.textContent = `"${gene}" was not recognised as a valid HGNC gene symbol. `;
-      const a = document.createElement('a');
-      a.href = hgncSearchUrl(gene);
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = 'Search HGNC for previous symbols and aliases →';
-      errorMsg.appendChild(a);
-      errorMsg.classList.add('visible');
-      return;
-    }
+    for (const el of [errorMsg, summarySection, sourcesSection]) el.classList.remove('visible');
 
-    summarySection.classList.add('visible');
-    sourcesSection.classList.add('visible');
+    const hgnc = await fetchHGNC(query);
+    if (isStale()) return;
+    if (!hgnc) return showNotFound(query);
 
     // Drive every symbol-based link off the *official* HGNC symbol so that
     // mixed-case symbols (e.g. C9orf72) resolve correctly at path-based resources.
-    const symbol    = hgncData?.symbol || gene;
-    const hgncId    = hgncData?.hgnc_id?.replace('HGNC:', '');
-    const omimId    = hgncData?.omim_id?.[0];
-    const entrezId  = hgncData?.entrez_id;
-    const uniprotId = hgncData?.uniprot_ids?.[0];
-    const ensemblId = hgncData?.ensembl_gene_id;
-
-    setSummaryLabel(symbol);
+    const symbol = hgnc.symbol;
     geneInput.value = symbol;
+    summaryGene.textContent = symbol;
+    setSummary('Loading…', true);
+    renderSources({
+      gene:    symbol,
+      hgnc:    hgnc.hgnc_id?.replace('HGNC:', ''),
+      omim:    hgnc.omim_id?.[0],
+      uniprot: hgnc.uniprot_ids?.[0],
+      ensembl: hgnc.ensembl_gene_id,
+      query,
+    });
+    summarySection.classList.add('visible');
+    sourcesSection.classList.add('visible');
 
-    const geneUrl     = entrezId ? `https://www.ncbi.nlm.nih.gov/gene/${entrezId}` : null;
-    const summaryData = await fetchNCBISummary(entrezId);
-    renderSummary(summaryData, geneUrl);
-
-    // `gene` still holds the term as typed (read before geneInput.value was overwritten).
-    renderSources({ gene: symbol, hgnc: hgncId, omim: omimId, uniprot: uniprotId, ensembl: ensemblId, query: gene });
+    const entrezId = hgnc.entrez_id;
+    const summary  = await fetchNCBISummary(entrezId);
+    if (isStale()) return;
+    renderSummary(summary, entrezId && `https://www.ncbi.nlm.nih.gov/gene/${entrezId}`);
   }
 
-  async function fetchHGNC(gene) {
-    const fetchDoc = async (field, value) => {
-      try {
-        const res  = await fetch(`https://rest.genenames.org/fetch/${field}/${encodeURIComponent(value)}`, { headers: { Accept: 'application/json' } });
-        const data = await res.json();
-        return data?.response?.docs?.[0] ?? null;
-      } catch { return null; }
-    };
-    // Fast path: direct symbol fetch (HGNC matches approved symbols case-insensitively).
-    let doc = await fetchDoc('symbol', gene);
-    if (doc) return doc;
-    // Fallback: resolve via the case-insensitive search endpoint, then fetch the
-    // full record by HGNC id. Only accept an exact (case-insensitive) symbol match.
+  async function fetchJSON(url) {
     try {
-      const res  = await fetch(`https://rest.genenames.org/search/symbol/${encodeURIComponent(gene)}`, { headers: { Accept: 'application/json' } });
-      const data = await res.json();
-      const hit  = data?.response?.docs?.find(d => d.symbol?.toUpperCase() === gene.toUpperCase());
-      if (hit?.hgnc_id) return await fetchDoc('hgnc_id', hit.hgnc_id.replace('HGNC:', ''));
-    } catch {}
-    return null;
+      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      return await res.json();
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchHGNC(query) {
+    const fetchDoc = async (field, value) =>
+      (await fetchJSON(`${HGNC_API}/fetch/${field}/${encodeURIComponent(value)}`))?.response?.docs?.[0] ?? null;
+
+    // Fast path: direct symbol fetch (HGNC matches approved symbols case-insensitively).
+    const doc = await fetchDoc('symbol', query);
+    if (doc) return doc;
+
+    // Fallback: case-insensitive search, then fetch the full record by HGNC id.
+    // Only an exact (case-insensitive) symbol match is accepted.
+    const search = await fetchJSON(`${HGNC_API}/search/symbol/${encodeURIComponent(query)}`);
+    const hit = search?.response?.docs?.find(d => d.symbol?.toUpperCase() === query.toUpperCase());
+    return hit?.hgnc_id ? fetchDoc('hgnc_id', hit.hgnc_id.replace('HGNC:', '')) : null;
   }
 
   async function fetchNCBISummary(entrezId) {
     if (!entrezId) return null;
-    try {
-      const res = await fetch(`https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=gene&id=${entrezId}&retmode=json`);
-      const data = await res.json();
-      return data?.result?.[entrezId]?.summary || null;
-    } catch { return null }
+    const data = await fetchJSON(`https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi?db=gene&id=${entrezId}&retmode=json`);
+    return data?.result?.[entrezId]?.summary || null;
   }
 
-  function setSummaryLabel(name) {
-    summaryLabel.textContent = 'NCBI Gene Summary – ';
-    const span = document.createElement('span');
-    span.className = 'gene-name';
-    span.textContent = name;
-    summaryLabel.appendChild(span);
+  function externalLink(href, text = '') {
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = text;
+    return a;
+  }
+
+  function showNotFound(query) {
+    // Unrecognised symbol: offer the HGNC search page to resolve previous symbols/aliases.
+    errorMsg.textContent = `"${query}" was not recognised as a valid HGNC gene symbol. `;
+    errorMsg.append(externalLink(hgncSearchUrl(query), 'Search HGNC for previous symbols and aliases →'));
+    errorMsg.classList.add('visible');
+  }
+
+  function setSummary(text, muted) {
+    summaryText.textContent = text;
+    summaryText.classList.toggle('muted', muted);
   }
 
   function renderSummary(text, geneUrl) {
-    summaryText.innerHTML = '';
-    if (!text) {
-      summaryText.textContent = 'No gene summary available.';
-      summaryText.className   = 'summary-text error';
-      return;
-    }
-    summaryText.className = 'summary-text';
+    if (!text) return setSummary('No gene summary available.', true);
+    setSummary(text, false);
+    if (!geneUrl) return;
 
-    const makeLink = (label) => {
-      const a = document.createElement('a');
-      a.href = geneUrl;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = label;
-      return a;
-    };
-
-    // Linkify the trailing attribution (e.g. "[provided by RefSeq, May 2020]")
-    // to the full NCBI Gene entry. If no such attribution exists, append a
-    // compact "[NCBI Gene]" link so the entry is always reachable.
-    const attrMatch = text.match(/\s*\[[^\]]*\]\s*$/);
-    if (geneUrl && attrMatch) {
-      summaryText.append(document.createTextNode(text.slice(0, attrMatch.index) + ' '));
-      summaryText.append(makeLink(attrMatch[0].trim()));
-    } else if (geneUrl) {
-      summaryText.append(document.createTextNode(text + ' '));
-      summaryText.append(makeLink('[NCBI Gene]'));
-    } else {
-      summaryText.textContent = text;
-    }
+    // Turn the trailing attribution (e.g. "[provided by RefSeq, May 2020]") into a
+    // link to the full NCBI Gene entry; if there is none, append "[NCBI Gene]".
+    const attribution = text.match(/\s*\[[^\]]*\]\s*$/);
+    summaryText.textContent = (attribution ? text.slice(0, attribution.index) : text) + ' ';
+    summaryText.append(externalLink(geneUrl, attribution ? attribution[0].trim() : '[NCBI Gene]'));
   }
 
   function renderSources(ids) {
-    sourceGrid.innerHTML = '';
-    const first = SOURCES.find(s => s.order === 0);
-    const rest  = SOURCES.filter(s => s.order !== 0).sort((a, b) => a.name.localeCompare(b.name, 'sv'));
-    for (const source of [first, ...rest]) {
-      const value = ids[source.type];
-      const href  = value ? source.url(value) : null;
-      const btn = document.createElement('a');
+    sourceGrid.replaceChildren(...ORDERED_SOURCES.map(source => {
+      const id  = ids[source.type];
+      const btn = id ? externalLink(source.url(id)) : document.createElement('a');
       btn.className = 'source-btn';
-      if (href) { btn.href = href; btn.target = '_blank'; btn.rel = 'noopener noreferrer' }
-      else { btn.classList.add('disabled'); btn.title = 'ID not available for this gene' }
+      if (!id) {
+        btn.classList.add('disabled');
+        btn.setAttribute('aria-disabled', 'true');
+        btn.title = 'ID not available for this gene';
+      }
       btn.innerHTML = `<span class="source-name">${source.name}</span><span class="source-arrow">→</span>`;
-      sourceGrid.appendChild(btn);
-    }
+      return btn;
+    }));
   }
 
-  searchBtn.addEventListener('click', runSearch);
-  geneInput.addEventListener('keydown', e => { if (e.key === 'Enter') runSearch() });
+  $('search-btn').addEventListener('click', runSearch);
+  geneInput.addEventListener('keydown', e => { if (e.key === 'Enter') runSearch(); });
 </script>
 </body>
 </html>
